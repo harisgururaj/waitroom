@@ -1,0 +1,127 @@
+// WaitRoom — multi-tenant live queue & token OS
+// SQLite database managed by Prisma ORM.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceCategory {
+  CLINIC
+  COLLEGE
+  CANTEEN
+  SALON
+  OTHER
+}
+
+enum CounterStatus {
+  OPEN
+  BREAK
+  CLOSED
+}
+
+enum TokenStatus {
+  WAITING
+  CALLED
+  SERVING
+  HOLD
+  SERVED
+  CANCELED
+  SKIPPED
+}
+
+model Admin {
+  id           String      @id @default(cuid())
+  name         String
+  email        String      @unique
+  passwordHash String
+  createdAt    DateTime    @default(now())
+  workspaces   Workspace[]
+}
+
+model Workspace {
+  id          String            @id @default(cuid())
+  adminId     String
+  admin       Admin             @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String            @unique
+  category    WorkspaceCategory @default(OTHER)
+  description String?
+  createdAt   DateTime          @default(now())
+  queues      Queue[]
+
+  @@index([adminId])
+}
+
+model Queue {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name           String
+  slug           String
+  prefix         String
+  avgServiceMins Int       @default(5)
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  counters       Counter[]
+  tokens         Token[]
+
+  @@unique([workspaceId, slug])
+}
+
+model Counter {
+  id            String        @id @default(cuid())
+  queueId       String
+  queue         Queue         @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  name          String
+  status        CounterStatus @default(OPEN)
+  /// Token currently being called / served at this desk.
+  activeTokenId String?       @unique
+  activeToken   Token?        @relation("CounterActiveToken", fields: [activeTokenId], references: [id], onDelete: SetNull)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  tokens        Token[]       @relation("TokenCounter")
+
+  @@index([queueId])
+}
+
+model Token {
+  id             String      @id @default(cuid())
+  queueId        String
+  queue          Queue       @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  counterId      String?
+  counter        Counter?    @relation("TokenCounter", fields: [counterId], references: [id], onDelete: SetNull)
+  activeAt       Counter?    @relation("CounterActiveToken")
+  /// Sequential number, resets daily per queue (scoped by serviceDate).
+  number         Int
+  /// Human readable code, e.g. "A-001".
+  code           String
+  /// Secret encoded in the per-token QR pass (anti-spoof verification).
+  qrSecret       String      @unique @default(uuid())
+  customerName   String?
+  customerPhone  String?
+  isPriority     Boolean     @default(false)
+  status         TokenStatus @default(WAITING)
+  /// Business day in the app timezone, "YYYY-MM-DD".
+  serviceDate    String
+  /// Position key inside the waiting line (lower = earlier). Enables "step back".
+  sortKey        Float
+  /// Incremented whenever staff press Recall.
+  recallCount    Int         @default(0)
+  /// Last time this token was announced (call or recall) — drives chimes & TTS.
+  announcedAt    DateTime?
+  issuedAt       DateTime    @default(now())
+  calledAt       DateTime?
+  servedAt       DateTime?
+  completedAt    DateTime?
+  waitSeconds    Int?
+  serviceSeconds Int?
+
+  @@unique([queueId, serviceDate, number])
+  @@index([queueId, serviceDate, status])
+  @@index([queueId, serviceDate, code])
+}
